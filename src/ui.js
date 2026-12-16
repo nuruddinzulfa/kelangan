@@ -6,13 +6,16 @@ import {
   Modal,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
 import { MaterialIcons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { formatCoords, formatDistance } from './location';
 import { radii, spacing, typography, useTheme } from './theme';
 
 const logoSource = require('../assets/logo.png');
@@ -257,6 +260,7 @@ export function Field({
   value = '',
   secureToggle,
   secureTextEntry,
+  onPaste,
   ...props
 }) {
   const { colors } = useTheme();
@@ -264,6 +268,11 @@ export function Field({
   const [hidden, setHidden] = useState(Boolean(secureTextEntry));
 
   const isSecure = secureToggle ? hidden : Boolean(secureTextEntry);
+
+  async function handlePaste() {
+    const pasted = (await Clipboard.getStringAsync()).trim();
+    if (onPaste) onPaste(pasted);
+  }
 
   return (
     <View style={styles.fieldWrap}>
@@ -301,12 +310,25 @@ export function Field({
           ]}
           {...props}
         />
+        {!!onPaste && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={'Tempel ke ' + label}
+            onPress={handlePaste}
+            style={({ pressed }) => [
+              styles.inputActionBtn,
+              { opacity: pressed ? 0.7 : 1 },
+            ]}
+          >
+            <MaterialIcons name="content-paste" size={20} color={colors.brand} />
+          </Pressable>
+        )}
         {secureToggle && (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={hidden ? 'Tampilkan kode peran' : 'Sembunyikan kode peran'}
             onPress={() => setHidden((prev) => !prev)}
-            style={styles.eyeButton}
+            style={styles.inputActionBtn}
           >
             <MaterialIcons
               name={hidden ? 'visibility' : 'visibility-off'}
@@ -322,6 +344,194 @@ export function Field({
           {hint}
         </Text>
       )}
+    </View>
+  );
+}
+
+export function CopyCodeChip({ id, onCopied }) {
+  const { colors } = useTheme();
+  const code = rawShortCode(id);
+  if (!code) return null;
+
+  async function copyCode() {
+    await Clipboard.setStringAsync(code);
+    onCopied?.(code);
+  }
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`Salin kode unik ${code}`}
+      onPress={copyCode}
+      android_ripple={{ color: 'rgba(128,128,128,0.18)' }}
+      style={({ pressed }) => [
+        styles.copyChip,
+        {
+          backgroundColor: colors.surfaceWarm,
+          borderColor: colors.accentDeep,
+          opacity: pressed ? 0.8 : 1,
+        },
+      ]}
+    >
+      <MaterialIcons name="tag" size={16} color={colors.accentTextWarm} />
+      <Text
+        style={[
+          typography.label,
+          { color: colors.accentTextWarm, letterSpacing: 0.6 },
+        ]}
+      >
+        {code}
+      </Text>
+      <View style={[styles.copyChipDivider, { backgroundColor: colors.accentDeep }]} />
+      <MaterialIcons name="content-copy" size={15} color={colors.accentTextWarm} />
+      <Text style={[typography.caption, { color: colors.accentTextWarm, fontWeight: '700' }]}>
+        Salin
+      </Text>
+    </Pressable>
+  );
+}
+
+export function CodeSearchBar({
+  label = 'Cari barang dengan kode unik',
+  placeholder = 'Ketik atau tempel kode, misal C6BF6D',
+  value,
+  onChangeText,
+  onSubmit,
+  onClear,
+  onEmptyClipboard,
+}) {
+  const { colors } = useTheme();
+  const [focused, setFocused] = useState(false);
+
+  async function pasteAndSearch() {
+    const raw = (await Clipboard.getStringAsync()).trim();
+    if (!raw) {
+      onEmptyClipboard?.();
+      return;
+    }
+    const clean = raw.replace(/^#/, '');
+    onChangeText(clean);
+    onSubmit?.(clean);
+  }
+
+  return (
+    <View
+      style={[
+        styles.searchCard,
+        { backgroundColor: colors.surface, borderColor: colors.border },
+      ]}
+    >
+      <Text style={[typography.label, { color: colors.ink }]}>{label}</Text>
+      <View
+        style={[
+          styles.inputBox,
+          {
+            backgroundColor: colors.ground,
+            borderColor: focused ? colors.accentDeep : colors.borderStrong,
+            borderWidth: focused ? 2 : 1.25,
+          },
+        ]}
+      >
+        <View style={styles.searchPrefixIcon}>
+          <MaterialIcons name="search" size={20} color={colors.inkMuted} />
+        </View>
+        <TextInput
+          accessibilityLabel={label}
+          placeholder={placeholder}
+          placeholderTextColor={colors.inkMuted}
+          value={value}
+          onChangeText={onChangeText}
+          autoCapitalize="characters"
+          autoCorrect={false}
+          returnKeyType="search"
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
+          onSubmitEditing={() => onSubmit?.(value)}
+          style={[styles.input, { paddingLeft: 0, color: colors.ink }]}
+        />
+        {!!value && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Hapus pencarian"
+            onPress={() => {
+              onChangeText('');
+              onClear?.();
+            }}
+            style={styles.inputActionBtn}
+          >
+            <MaterialIcons name="close" size={20} color={colors.inkMuted} />
+          </Pressable>
+        )}
+      </View>
+
+      <View style={styles.searchActionRow}>
+        <Button
+          title="Tempel kode"
+          variant="tonal"
+          icon="content-paste"
+          compact
+          onPress={pasteAndSearch}
+          style={{ flex: 1 }}
+        />
+        <Button
+          title="Cari barang"
+          variant="accent"
+          icon="search"
+          compact
+          onPress={() => onSubmit?.(value)}
+          style={{ flex: 1 }}
+        />
+      </View>
+    </View>
+  );
+}
+
+export function GpsInfoRow({ coords, myCoords, onOpenMaps, onRemove }) {
+  const { colors } = useTheme();
+  const formatted = formatCoords(coords);
+  if (!formatted) return null;
+  const dist = myCoords ? formatDistance(myCoords, coords) : '';
+
+  return (
+    <View
+      style={[
+        styles.gpsBox,
+        { backgroundColor: colors.surfaceTonal, borderColor: colors.border },
+      ]}
+    >
+      <View style={styles.gpsHeaderRow}>
+        <MaterialIcons name="gps-fixed" size={18} color={colors.brand} />
+        <View style={{ flex: 1, gap: 1 }}>
+          <Text style={[typography.caption, { color: colors.ink, fontWeight: '700' }]}>
+            GPS: {formatted}
+          </Text>
+          {!!dist && (
+            <Text style={[typography.caption, { color: colors.accentText, fontWeight: '700' }]}>
+              Jarak: {dist}
+            </Text>
+          )}
+        </View>
+      </View>
+
+      <View style={styles.gpsActionRow}>
+        <Button
+          title="Buka di Maps"
+          variant="primary"
+          icon="map"
+          compact
+          onPress={onOpenMaps}
+          style={{ flex: 1 }}
+        />
+        {!!onRemove && (
+          <Button
+            title="Hapus GPS"
+            variant="outlined"
+            icon="location-off"
+            compact
+            onPress={onRemove}
+          />
+        )}
+      </View>
     </View>
   );
 }
@@ -370,6 +580,11 @@ export function LocationPhotoCard({
   note,
   metaText,
   statusKey,
+  codeId,
+  onCodeCopied,
+  coords,
+  myCoords,
+  onOpenMaps,
   footer,
   onPress,
 }) {
@@ -409,6 +624,9 @@ export function LocationPhotoCard({
           >
             {place || 'Lokasi belum diisi'}
           </Text>
+          {!!formatCoords(coords) && (
+            <MaterialIcons name="gps-fixed" size={15} color={colors.accent} />
+          )}
         </View>
       </View>
 
@@ -423,6 +641,12 @@ export function LocationPhotoCard({
           {!!statusKey && <StatusBadge statusKey={statusKey} />}
         </View>
 
+        {!!codeId && (
+          <View style={styles.codeMetaRow}>
+            <CopyCodeChip id={codeId} onCopied={onCodeCopied} />
+          </View>
+        )}
+
         {!!note && (
           <Text
             style={[typography.body, { color: colors.inkMuted }]}
@@ -436,6 +660,14 @@ export function LocationPhotoCard({
           <Text style={[typography.caption, { color: colors.inkMuted }]}>
             {metaText}
           </Text>
+        )}
+
+        {!!coords && !!onOpenMaps && (
+          <GpsInfoRow
+            coords={coords}
+            myCoords={myCoords}
+            onOpenMaps={onOpenMaps}
+          />
         )}
 
         {!!footer && <View style={styles.photoCardFooter}>{footer}</View>}
@@ -675,7 +907,15 @@ export function ActionSheet({ visible, title, subtitle, onClose, children }) {
               <MaterialIcons name="close" size={22} color={colors.ink} />
             </Pressable>
           </View>
-          <View style={{ gap: spacing.md }}>{children}</View>
+          <ScrollView
+            style={styles.sheetScroll}
+            contentContainerStyle={styles.sheetScrollContent}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator
+            nestedScrollEnabled
+          >
+            {children}
+          </ScrollView>
         </View>
       </KeyboardAvoidingView>
     </Modal>
@@ -713,9 +953,39 @@ export function FilterChip({ label, selected, onPress }) {
   );
 }
 
-export function shortCode(id) {
+export function rawShortCode(id) {
   if (!id || typeof id !== 'string') return '';
-  return '#' + id.replace(/[^A-Za-z0-9]/g, '').slice(0, 6).toUpperCase();
+  return id.replace(/[^A-Za-z0-9]/g, '').slice(0, 6).toUpperCase();
+}
+
+export function shortCode(id) {
+  const raw = rawShortCode(id);
+  return raw ? '#' + raw : '';
+}
+
+export function matchesItemQuery(item, query) {
+  const clean = (query || '').trim().toUpperCase();
+  if (!clean) return true;
+  const codeQuery = clean.replace(/^#/, '');
+  const codes = [
+    rawShortCode(item.id),
+    rawShortCode(item.reportId),
+    (item.id || '').toUpperCase(),
+    (item.reportId || '').toUpperCase(),
+  ];
+  if (codes.some((c) => c && c.includes(codeQuery))) return true;
+  const haystack = `${item.title || ''} ${item.place || ''} ${item.note || ''}`.toUpperCase();
+  return haystack.includes(clean);
+}
+
+export function isExactCodeMatch(item, query) {
+  const codeQuery = (query || '').trim().replace(/^#/, '').toUpperCase();
+  if (codeQuery.length < 4) return false;
+  return (
+    rawShortCode(item.id) === codeQuery ||
+    rawShortCode(item.reportId) === codeQuery ||
+    (item.id || '').toUpperCase() === codeQuery
+  );
 }
 
 export function formatShortDate(iso) {
@@ -866,11 +1136,60 @@ const styles = StyleSheet.create({
     minHeight: 92,
     textAlignVertical: 'top',
   },
-  eyeButton: {
+  inputActionBtn: {
     width: 48,
     height: 48,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  copyChip: {
+    minHeight: 44,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: radii.button,
+    borderWidth: 1.25,
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
+  },
+  copyChipDivider: {
+    width: 1,
+    height: 16,
+    opacity: 0.5,
+    marginHorizontal: 2,
+  },
+  searchCard: {
+    padding: spacing.lg,
+    borderRadius: radii.card,
+    borderWidth: 1,
+    gap: spacing.sm,
+  },
+  searchPrefixIcon: {
+    width: 40,
+    height: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  searchActionRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    marginTop: 2,
+  },
+  gpsBox: {
+    padding: spacing.md,
+    borderRadius: radii.input,
+    borderWidth: 1,
+    gap: spacing.sm,
+  },
+  gpsHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  gpsActionRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
   },
   card: {
     padding: spacing.lg,
@@ -927,6 +1246,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'flex-start',
     justifyContent: 'space-between',
+    gap: spacing.sm,
+  },
+  codeMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: spacing.sm,
   },
   photoCardFooter: {
@@ -1015,6 +1339,7 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFillObject,
   },
   sheetCard: {
+    maxHeight: '84%',
     borderTopLeftRadius: radii.sheet,
     borderTopRightRadius: radii.sheet,
     paddingHorizontal: spacing.xl,
@@ -1038,6 +1363,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: -10,
+  },
+  sheetScroll: {
+    flexGrow: 0,
+  },
+  sheetScrollContent: {
+    gap: spacing.md,
+    paddingBottom: spacing.sm,
   },
   chip: {
     minHeight: 48,

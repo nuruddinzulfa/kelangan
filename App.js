@@ -25,6 +25,7 @@ import {
   removePhoto,
   writeDrafts,
 } from './src/drafts';
+import { captureGpsLocation, openInMaps } from './src/location';
 import { cancelReminder, remind } from './src/notifications';
 import { radii, spacing, ThemeProvider, typography, useTheme } from './src/theme';
 import {
@@ -33,11 +34,17 @@ import {
   BottomNav,
   Button,
   Card,
+  CodeSearchBar,
+  CopyCodeChip,
   EmptyState,
   FeedbackBanner,
   Field,
   formatShortDate,
+  GpsInfoRow,
+  isExactCodeMatch,
   LocationPhotoCard,
+  matchesItemQuery,
+  rawShortCode,
   SectionHeader,
   sharedStyles,
   shortCode,
@@ -59,17 +66,28 @@ function KelanganApp() {
   const [loaded, setLoaded] = useState(false);
   const [screen, setScreen] = useState('list');
   const [form, setForm] = useState(null);
+  const [searchQuery, setSearchQuery] = useState('');
   const [feedback, setFeedback] = useState({ text: '', tone: 'info' });
   const [working, setWorking] = useState(false);
+  const [gpsLoading, setGpsLoading] = useState(false);
   const [intent, setIntent] = useState(null);
   const [claimLink, setClaimLink] = useState(null);
-  const [reminderSheetOpen, setReminderSheetOpen] = useState(false);
+  const [reminderTarget, setReminderTarget] = useState(null);
   const [onlineRoleLabel, setOnlineRoleLabel] = useState('');
   const seen = useRef(new Set());
   const lock = useRef(false);
+  const listScrollRef = useRef(null);
+  const formScrollRef = useRef(null);
 
   function showMessage(text, tone = 'info') {
     setFeedback({ text, tone });
+    if (text) {
+      if (screen === 'form') {
+        formScrollRef.current?.scrollTo({ y: 0, animated: true });
+      } else if (screen === 'list') {
+        listScrollRef.current?.scrollTo({ y: 0, animated: true });
+      }
+    }
   }
 
   useEffect(() => {
@@ -123,7 +141,7 @@ function KelanganApp() {
       const found = items.find((item) => item.id === intent.id);
       setForm(found ? { ...found } : null);
       setScreen(found ? 'form' : 'list');
-      setReminderSheetOpen(false);
+      setReminderTarget(null);
       showMessage(
         found ? '' : 'Draf dari pengingat sudah tidak tersedia.',
         found ? 'info' : 'error',
@@ -136,8 +154,8 @@ function KelanganApp() {
 
   useEffect(() => {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (reminderSheetOpen) {
-        setReminderSheetOpen(false);
+      if (reminderTarget) {
+        setReminderTarget(null);
         return true;
       }
       if (screen === 'camera') {
@@ -161,13 +179,13 @@ function KelanganApp() {
       return false;
     });
     return () => subscription.remove();
-  }, [reminderSheetOpen, screen, working]);
+  }, [reminderTarget, screen, working]);
 
   async function action(task) {
     if (lock.current) return;
     lock.current = true;
     setWorking(true);
-    showMessage('');
+    setFeedback({ text: '', tone: 'info' });
     try {
       await task();
     } catch (error) {
@@ -179,9 +197,9 @@ function KelanganApp() {
   }
 
   function open(draft) {
-    setForm({ ...draft });
-    showMessage('');
-    setReminderSheetOpen(false);
+    setForm({ coords: null, ...draft });
+    setFeedback({ text: '', tone: 'info' });
+    setReminderTarget(null);
     setScreen('form');
   }
 
@@ -198,6 +216,7 @@ function KelanganApp() {
         title: form.title.trim(),
         place: form.place.trim(),
         note: form.note.trim(),
+        coords: form.coords || null,
         photoUri: uri,
         updatedAt: new Date().toISOString(),
       };
@@ -211,8 +230,45 @@ function KelanganApp() {
       if (copied) removePhoto(old?.photoUri);
       setItems(next);
       setForm(draft);
-      showMessage('Draf disimpan di perangkat.', 'success');
+      setReminderTarget(null);
+      setScreen('list');
+      showMessage(
+        `Draf "${draft.title}" tersimpan (kode ${rawShortCode(draft.id)}).`,
+        'success',
+      );
     });
+  }
+
+  async function pickGpsForForm() {
+    if (gpsLoading || working) return;
+    setGpsLoading(true);
+    setFeedback({ text: '', tone: 'info' });
+    try {
+      const { coords, label } = await captureGpsLocation();
+      setForm((item) => ({
+        ...item,
+        coords,
+        place: item.place.trim() ? item.place : label || `${coords.latitude}, ${coords.longitude}`,
+      }));
+      showMessage(
+        label
+          ? `Lokasi GPS dicatat: ${label}`
+          : 'Koordinat GPS berhasil dicatat pada draf.',
+        'success',
+      );
+    } catch (err) {
+      showMessage(err.message, 'error');
+    } finally {
+      setGpsLoading(false);
+    }
+  }
+
+  async function openDraftMaps(coords) {
+    try {
+      await openInMaps(coords);
+    } catch (err) {
+      showMessage(err.message, 'error');
+    }
   }
 
   function deleteDraft(draft) {
@@ -228,7 +284,7 @@ function KelanganApp() {
             await writeDrafts(next);
             removePhoto(draft.photoUri);
             setItems(next);
-            setReminderSheetOpen(false);
+            setReminderTarget(null);
             setScreen('list');
             showMessage('Draf dihapus.', 'info');
           }),
@@ -239,23 +295,62 @@ function KelanganApp() {
   const saved = items.find((item) => item.id === form?.id);
 
   function schedule(seconds, label) {
+    const target = reminderTarget || saved;
+    if (!target) return;
     action(async () => {
-      await remind(saved, seconds);
-      setReminderSheetOpen(false);
+      await remind(target, seconds);
+      setReminderTarget(null);
       showMessage(
-        `Pengingat ${label} dijadwalkan. Cek panel notifikasi Android.`,
+        `Pengingat ${label} untuk "${target.title}" dijadwalkan. Cek panel notifikasi Android.`,
         'success',
       );
     });
   }
 
   function cancelActiveReminder() {
+    const target = reminderTarget || saved;
+    if (!target) return;
     action(async () => {
-      await cancelReminder(saved.id);
-      setReminderSheetOpen(false);
-      showMessage('Jadwal pengingat dibatalkan.', 'info');
+      await cancelReminder(target.id);
+      setReminderTarget(null);
+      showMessage(`Jadwal pengingat "${target.title}" dibatalkan.`, 'info');
     });
   }
+
+  function handleSearchSubmit(rawInput) {
+    const query = (rawInput ?? searchQuery).trim();
+    setSearchQuery(query);
+    if (!query) {
+      showMessage('', 'info');
+      return;
+    }
+
+    const exact = items.find((item) => isExactCodeMatch(item, query));
+    if (exact) {
+      open(exact);
+      showMessage(
+        `Barang berkode ${rawShortCode(exact.id)} ditemukan.`,
+        'success',
+      );
+      return;
+    }
+
+    const matches = items.filter((item) => matchesItemQuery(item, query));
+    if (!matches.length) {
+      showMessage(
+        `Barang dengan kode atau kata "${query}" tidak ditemukan di draf lokal.`,
+        'error',
+      );
+      return;
+    }
+
+    showMessage(
+      `Ditemukan ${matches.length} draf yang cocok dengan "${query}".`,
+      'success',
+    );
+  }
+
+  const visibleItems = items.filter((item) => matchesItemQuery(item, searchQuery));
 
   if (screen === 'camera') {
     return (
@@ -282,7 +377,7 @@ function KelanganApp() {
           showBack: true,
           onBack: () => {
             if (!working) {
-              showMessage('');
+              setFeedback({ text: '', tone: 'info' });
               setScreen('list');
             }
           },
@@ -300,10 +395,7 @@ function KelanganApp() {
 
   return (
     <View style={[sharedStyles.screen, { backgroundColor: colors.ground }]}>
-      <StatusBar
-        barStyle="light-content"
-        backgroundColor={colors.headerBg}
-      />
+      <StatusBar barStyle="light-content" backgroundColor={colors.headerBg} />
       <AppHeader {...headerProps} />
 
       {screen === 'online' ? (
@@ -316,16 +408,32 @@ function KelanganApp() {
       ) : screen === 'list' ? (
         <View style={sharedStyles.screen}>
           <ScrollView
+            ref={listScrollRef}
             contentContainerStyle={sharedStyles.scrollBody}
             keyboardShouldPersistTaps="handled"
           >
             <FeedbackBanner
               message={feedback.text}
               tone={feedback.tone}
-              onDismiss={() => showMessage('')}
+              onDismiss={() => setFeedback({ text: '', tone: 'info' })}
             />
 
-            <SectionHeader title="Draf tersimpan" count={items.length} />
+            <CodeSearchBar
+              label="Cari barang dengan kode unik"
+              placeholder="Ketik / tempel kode (misal C6BF6D) atau nama"
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              onSubmit={handleSearchSubmit}
+              onClear={() => setFeedback({ text: '', tone: 'info' })}
+              onEmptyClipboard={() =>
+                showMessage('Papan klip masih kosong. Salin kode barang dulu.', 'info')
+              }
+            />
+
+            <SectionHeader
+              title={searchQuery.trim() ? 'Hasil pencarian' : 'Draf tersimpan'}
+              count={visibleItems.length}
+            />
 
             {!loaded ? (
               <Card style={styles.loadingCard}>
@@ -342,24 +450,54 @@ function KelanganApp() {
                 actionTitle="Laporkan barang temuan"
                 onAction={() => open(emptyDraft())}
               />
+            ) : !visibleItems.length ? (
+              <EmptyState
+                icon="search-off"
+                title="Barang tidak ditemukan"
+                description={`Tidak ada draf yang cocok dengan "${searchQuery.trim()}". Periksa kembali kode unik atau tampilkan semua draf.`}
+                actionTitle="Tampilkan semua draf"
+                onAction={() => {
+                  setSearchQuery('');
+                  setFeedback({ text: '', tone: 'info' });
+                }}
+              />
             ) : (
-              items.map((draft) => (
+              visibleItems.map((draft) => (
                 <LocationPhotoCard
                   key={draft.id}
                   photoUri={draft.photoUri}
                   title={draft.title}
                   place={draft.place}
                   note={draft.note}
-                  metaText={`${shortCode(draft.id)} · Diperbarui ${formatShortDate(draft.updatedAt)}`}
+                  codeId={draft.id}
+                  onCodeCopied={(copiedCode) =>
+                    showMessage(
+                      `Kode unik ${copiedCode} disalin ke papan klip.`,
+                      'success',
+                    )
+                  }
+                  coords={draft.coords}
+                  onOpenMaps={() => openDraftMaps(draft.coords)}
+                  metaText={`Diperbarui ${formatShortDate(draft.updatedAt)}`}
                   onPress={() => open(draft)}
                   footer={
                     <View style={styles.draftCardFooter}>
+                      <Button
+                        title="Pengingat"
+                        variant="outlined"
+                        icon="notifications-active"
+                        compact
+                        disabled={working}
+                        onPress={() => setReminderTarget(draft)}
+                        style={{ flex: 1 }}
+                      />
                       <Button
                         title="Buka draf"
                         variant="tonal"
                         icon="edit"
                         compact
                         onPress={() => open(draft)}
+                        style={{ flex: 1 }}
                       />
                     </View>
                   }
@@ -396,13 +534,14 @@ function KelanganApp() {
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         >
           <ScrollView
+            ref={formScrollRef}
             contentContainerStyle={[sharedStyles.scrollBody, { paddingBottom: 48 }]}
             keyboardShouldPersistTaps="handled"
           >
             <FeedbackBanner
               message={feedback.text}
               tone={feedback.tone}
-              onDismiss={() => showMessage('')}
+              onDismiss={() => setFeedback({ text: '', tone: 'info' })}
             />
 
             <View
@@ -460,9 +599,21 @@ function KelanganApp() {
             </View>
 
             <Card>
-              <Text style={[typography.section, { color: colors.ink }]}>
-                Data temuan
-              </Text>
+              <View style={styles.formHeaderRow}>
+                <Text style={[typography.section, { color: colors.ink }]}>
+                  Data temuan
+                </Text>
+                <CopyCodeChip
+                  id={form.id}
+                  onCopied={(copiedCode) =>
+                    showMessage(
+                      `Kode unik ${copiedCode} disalin ke papan klip.`,
+                      'success',
+                    )
+                  }
+                />
+              </View>
+
               <Field
                 label="Nama barang"
                 placeholder="Contoh: Kotak earbud putih"
@@ -472,15 +623,41 @@ function KelanganApp() {
                   setForm((item) => ({ ...item, title }))
                 }
               />
+
               <Field
                 label="Lokasi penemuan"
                 placeholder="Contoh: Ruang 201 Gedung F"
+                hint="Tulis nama ruangan/gedung atau gunakan GPS agar pemilik dan petugas bisa membuka titik peta."
                 value={form.place}
                 maxLength={100}
                 onChangeText={(place) =>
                   setForm((item) => ({ ...item, place }))
                 }
               />
+
+              <Button
+                title={
+                  form.coords
+                    ? 'Perbarui titik lokasi GPS'
+                    : 'Ambil lokasi GPS sekarang'
+                }
+                variant="tonal"
+                icon="my-location"
+                loading={gpsLoading}
+                disabled={working}
+                onPress={pickGpsForForm}
+              />
+
+              {!!form.coords && (
+                <GpsInfoRow
+                  coords={form.coords}
+                  onOpenMaps={() => openDraftMaps(form.coords)}
+                  onRemove={() =>
+                    setForm((item) => ({ ...item, coords: null }))
+                  }
+                />
+              )}
+
               <Field
                 label="Catatan umum"
                 placeholder="Catatan singkat tanpa detail rahasia pemilik"
@@ -492,6 +669,7 @@ function KelanganApp() {
                   setForm((item) => ({ ...item, note }))
                 }
               />
+
               <Button
                 title="Simpan draf"
                 icon="save"
@@ -525,7 +703,7 @@ function KelanganApp() {
                     icon="alarm-add"
                     disabled={working}
                     style={{ flex: 1 }}
-                    onPress={() => setReminderSheetOpen(true)}
+                    onPress={() => setReminderTarget(saved)}
                   />
                   <Button
                     title="Hapus draf"
@@ -538,44 +716,48 @@ function KelanganApp() {
               </Card>
             )}
           </ScrollView>
-
-          <ActionSheet
-            visible={reminderSheetOpen && Boolean(saved)}
-            title="Jadwalkan pengingat draf"
-            subtitle="Menjadwalkan ulang otomatis menggantikan pengingat sebelumnya."
-            onClose={() => setReminderSheetOpen(false)}
-          >
-            <Button
-              title="Ingatkan dalam 15 detik (latihan)"
-              variant="accent"
-              icon="timer"
-              disabled={working}
-              onPress={() => schedule(15, '15 detik')}
-            />
-            <Button
-              title="Ingatkan dalam 1 jam"
-              variant="primary"
-              icon="schedule"
-              disabled={working}
-              onPress={() => schedule(3600, '1 jam')}
-            />
-            <Button
-              title="Batalkan pengingat"
-              variant="outlined"
-              icon="notifications-off"
-              disabled={working}
-              onPress={cancelActiveReminder}
-            />
-          </ActionSheet>
         </KeyboardAvoidingView>
       )}
+
+      <ActionSheet
+        visible={Boolean(reminderTarget)}
+        title={
+          reminderTarget
+            ? `Pengingat: ${reminderTarget.title}`
+            : 'Jadwalkan pengingat draf'
+        }
+        subtitle="Geser ke atas atau bawah jika perlu. Menjadwalkan ulang otomatis mengganti pengingat sebelumnya."
+        onClose={() => setReminderTarget(null)}
+      >
+        <Button
+          title="Ingatkan dalam 15 detik (latihan)"
+          variant="accent"
+          icon="timer"
+          loading={working}
+          onPress={() => schedule(15, '15 detik')}
+        />
+        <Button
+          title="Ingatkan dalam 1 jam"
+          variant="primary"
+          icon="schedule"
+          disabled={working}
+          onPress={() => schedule(3600, '1 jam')}
+        />
+        <Button
+          title="Batalkan pengingat"
+          variant="outlined"
+          icon="notifications-off"
+          disabled={working}
+          onPress={cancelActiveReminder}
+        />
+      </ActionSheet>
 
       {(screen === 'list' || screen === 'online') && (
         <BottomNav
           activeTab={screen === 'online' ? 'online' : 'drafts'}
           disabled={working}
           onSelect={(tab) => {
-            showMessage('');
+            setFeedback({ text: '', tone: 'info' });
             setScreen(tab === 'online' ? 'online' : 'list');
           }}
         />
@@ -592,7 +774,14 @@ const styles = StyleSheet.create({
   },
   draftCardFooter: {
     flexDirection: 'row',
-    justifyContent: 'flex-end',
+    gap: spacing.sm,
+  },
+  formHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+    flexWrap: 'wrap',
   },
   formPhotoCard: {
     borderRadius: radii.card,

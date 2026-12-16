@@ -33,6 +33,13 @@ module.exports = ({ config }) => ({
   },
   plugins: [
     ['expo-camera', { recordAudioAndroid: false }],
+    [
+      'expo-location',
+      {
+        locationWhenInUsePermission:
+          'Kelangan menggunakan GPS untuk menandai lokasi penemuan barang di kampus.',
+      },
+    ],
     ['expo-notifications', { defaultChannel: 'klaim', color: '#1A375E' }],
     [
       'expo-build-properties',

@@ -21,11 +21,12 @@ kelangan/
   src/
     theme.js             # Token warna Light/Dark dari logo Kelangan, tipografi Material 3, radius
     ui.js                # Komponen UI bersama (AppHeader, BottomNav, LocationPhotoCard, ActionSheet, dll.)
-    CameraScreen.js      # Layar kamera full-bleed, izin kamera, shutter lock, pratinjau & ambil ulang
+    CameraScreen.js      # Layar kamera full-bleed tanpa suara rana, izin kamera, shutter lock, pratinjau
     drafts.js            # Persistensi draf AsyncStorage + salin foto permanen ke Paths.document
+    location.js          # Akses GPS, reverse geocode, buka Google Maps, dan hitung jarak untuk 3 peran
     notifications.js     # Kanal Android (pengingat, klaim), pengingat lokal, registrasi Expo Push
     api.js               # Klien HTTP fetch dengan Bearer token dan timeout 12 detik
-    Online.js            # Layar Layanan Bersama untuk peran Penemu, Pemilik, dan Petugas
+    Online.js            # Layar Layanan Bersama 3 peran dengan GPS, salin kode, & pencarian kode unik
   server/
     .env.example         # Contoh konfigurasi port, host, dan 3 kode peran
     server.mjs           # Backend HTTP Node.js murni dengan penyimpanan atomik JSON & Expo Push

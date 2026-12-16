@@ -79,6 +79,31 @@ function validatePhoto(photo) {
   );
 }
 
+function validateCoords(coords) {
+  if (coords === undefined || coords === null) return null;
+  requireCondition(
+    typeof coords === 'object' && !Array.isArray(coords),
+    400,
+    'Koordinat GPS tidak valid.',
+  );
+  const latitude = Number(coords.latitude);
+  const longitude = Number(coords.longitude);
+  requireCondition(
+    Number.isFinite(latitude) &&
+      Number.isFinite(longitude) &&
+      latitude >= -90 &&
+      latitude <= 90 &&
+      longitude >= -180 &&
+      longitude <= 180,
+    400,
+    'Koordinat GPS berada di luar rentang yang valid.',
+  );
+  return {
+    latitude: Number(latitude.toFixed(6)),
+    longitude: Number(longitude.toFixed(6)),
+  };
+}
+
 export function makeServer({ file, codes, accessToken, fetcher = fetch }) {
   requireCondition(
     roles.every((role) => codes[role]?.length >= 12) &&
@@ -105,8 +130,10 @@ export function makeServer({ file, codes, accessToken, fetcher = fetch }) {
     const report = state.reports.find((item) => item.id === claim.reportId);
     const view = {
       id: claim.id,
+      reportId: report.id,
       title: report.title,
       place: report.place,
+      coords: report.coords || null,
       status: claim.status,
     };
     return role === 'officer'
@@ -242,6 +269,7 @@ export function makeServer({ file, codes, accessToken, fetcher = fetch }) {
           title: item.title,
           place: item.place,
           note: item.note,
+          coords: item.coords || null,
           status: item.status,
           ...(role === 'owner' ? { photo: item.photo } : {}),
         })),
@@ -261,6 +289,7 @@ export function makeServer({ file, codes, accessToken, fetcher = fetch }) {
           title: value(body.title, 80, 'Nama barang'),
           place: value(body.place, 100, 'Lokasi'),
           note: value(body.note, 300, 'Catatan', 0),
+          coords: validateCoords(body.coords),
           photo: body.photo,
           status: 'posted',
         };

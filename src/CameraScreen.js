@@ -32,6 +32,7 @@ export default function CameraScreen({ onBack, onPhoto }) {
     try {
       const result = await camera.current.takePictureAsync({
         quality: 0.35,
+        shutterSound: false,
       });
       if (!result?.uri) {
         throw new Error('Kamera tidak mengembalikan foto.');
@@ -121,6 +122,8 @@ export default function CameraScreen({ onBack, onPhoto }) {
             ref={camera}
             style={styles.cameraView}
             facing="back"
+            mute
+            animateShutter={false}
             onCameraReady={() => setReady(true)}
             onMountError={(event) => setError(event.message)}
           />

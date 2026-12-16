@@ -11,6 +11,7 @@ export function emptyDraft() {
     place: '',
     note: '',
     photoUri: '',
+    coords: null,
     updatedAt: '',
   };
 }

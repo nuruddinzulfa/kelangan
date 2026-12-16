@@ -64,15 +64,19 @@ test('alur temuan, klaim, push, dan penyimpanan', async (t) => {
     title: 'Kotak earbud',
     place: 'Ruang 201',
     note: '',
+    coords: { latitude: -7.022145, longitude: 110.45912 },
     photo:
       'data:image/jpeg;base64,' +
       Buffer.from([255, 216, 255, 217]).toString('base64'),
   };
 
   await call('/reports', 'finder', { ...report, photo: 'bukan-foto' }, 400);
+  await call('/reports', 'finder', { ...report, coords: { latitude: 999, longitude: 0 } }, 400);
   await call('/reports', 'finder', report);
   await call('/reports', 'finder', report);
-  assert.equal((await call('/reports', 'owner')).reports.length, 1);
+  const ownerReports = await call('/reports', 'owner');
+  assert.equal(ownerReports.reports.length, 1);
+  assert.deepEqual(ownerReports.reports[0].coords, report.coords);
 
   const { claim } = await call('/claims', 'owner', {
     reportId: report.id,
@@ -80,6 +84,7 @@ test('alur temuan, klaim, push, dan penyimpanan', async (t) => {
   });
   const path = '/claims/' + claim.id;
   assert.equal(claim.proof, undefined);
+  assert.deepEqual(claim.coords, report.coords);
   await call(path, 'finder', undefined, 403);
   await call(path + '/decision', 'owner', { decision: 'approved' }, 403);
 

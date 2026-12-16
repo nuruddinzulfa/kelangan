@@ -12,6 +12,7 @@ import {
 import { MaterialIcons } from '@expo/vector-icons';
 import { api } from './api';
 import { encodePhoto } from './drafts';
+import { captureGpsLocation, formatCoords, openInMaps } from './location';
 import { registerPush } from './notifications';
 import { radii, spacing, typography, useTheme } from './theme';
 import {
@@ -19,11 +20,17 @@ import {
   Button,
   Card,
   ClaimProgressStrip,
+  CodeSearchBar,
+  CopyCodeChip,
   EmptyState,
   FeedbackBanner,
   Field,
   FilterChip,
+  GpsInfoRow,
+  isExactCodeMatch,
   LocationPhotoCard,
+  matchesItemQuery,
+  rawShortCode,
   SectionHeader,
   sharedStyles,
   shortCode,
@@ -39,9 +46,9 @@ const roleNames = {
 };
 
 const roleSubtitles = {
-  finder: 'Kirim draf berfoto ke layanan bersama kampus.',
-  owner: 'Daftarkan HP untuk push, ajukan klaim, dan pantau status.',
-  officer: 'Verifikasi ciri pembeda, kirim keputusan, dan catat pengambilan.',
+  finder: 'Kirim draf berfoto dan lokasi GPS ke layanan bersama kampus.',
+  owner: 'Daftarkan HP untuk push, cek lokasi GPS barang, dan ajukan klaim.',
+  officer: 'Verifikasi ciri pembeda, cek lokasi GPS, kirim keputusan, dan catat pengambilan.',
 };
 
 const claimStatusLabels = {
@@ -61,13 +68,20 @@ export default function Online({ drafts, claimLink, clearLink, onRoleChange }) {
   const [chosenReport, setChosenReport] = useState(null);
   const [proof, setProof] = useState('');
   const [filter, setFilter] = useState('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [myCoords, setMyCoords] = useState(null);
+  const [gpsLoading, setGpsLoading] = useState(false);
   const [feedback, setFeedback] = useState({ text: '', tone: 'info' });
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   const attemptedLink = useRef(null);
+  const scrollRef = useRef(null);
 
   function showMessage(text, tone = 'info') {
     setFeedback({ text, tone });
+    if (text) {
+      scrollRef.current?.scrollTo({ y: 0, animated: true });
+    }
   }
 
   useEffect(() => {
@@ -94,7 +108,7 @@ export default function Online({ drafts, claimLink, clearLink, onRoleChange }) {
     if (lock.current) return;
     lock.current = true;
     setBusy(true);
-    showMessage('');
+    setFeedback({ text: '', tone: 'info' });
     try {
       await task();
     } catch (err) {
@@ -135,9 +149,22 @@ export default function Online({ drafts, claimLink, clearLink, onRoleChange }) {
     });
   }, [session, claimLink, busy]);
 
-  function login() {
+  function login(overrideCode) {
+    const candidate = (
+      typeof overrideCode === 'string' ? overrideCode : code
+    ).trim();
+    if (!candidate) {
+      showMessage('Masukkan kode peran terlebih dahulu.', 'error');
+      return;
+    }
+    if (candidate.length < 12) {
+      showMessage(
+        'Kode peran server minimal 12 karakter (Penemu, Pemilik, atau Petugas). Untuk mencari barang dengan kode 6 karakter, gunakan kolom pencarian di tab Draf lokal atau setelah masuk layanan.',
+        'error',
+      );
+      return;
+    }
     run(async () => {
-      const candidate = code.trim();
       const { role } = await api('/session', candidate);
       const auth = { role, code: candidate };
       setSession(auth);
@@ -145,6 +172,7 @@ export default function Online({ drafts, claimLink, clearLink, onRoleChange }) {
       setClaims([]);
       setSelected(null);
       setFilter('all');
+      setSearchQuery('');
       await refresh(auth);
     });
   }
@@ -157,8 +185,37 @@ export default function Online({ drafts, claimLink, clearLink, onRoleChange }) {
     setReports([]);
     setClaims([]);
     setFilter('all');
-    showMessage('');
+    setSearchQuery('');
+    setFeedback({ text: '', tone: 'info' });
     attemptedLink.current = null;
+  }
+
+  async function activateMyGps() {
+    if (gpsLoading || busy) return;
+    setGpsLoading(true);
+    setFeedback({ text: '', tone: 'info' });
+    try {
+      const { coords, label } = await captureGpsLocation();
+      setMyCoords(coords);
+      showMessage(
+        label
+          ? `GPS aktif di ${label}. Jarak ke titik penemuan kini ditampilkan.`
+          : `GPS aktif (${formatCoords(coords)}). Jarak ke titik penemuan kini ditampilkan.`,
+        'success',
+      );
+    } catch (err) {
+      showMessage(err.message, 'error');
+    } finally {
+      setGpsLoading(false);
+    }
+  }
+
+  async function openLocationMaps(coords) {
+    try {
+      await openInMaps(coords);
+    } catch (err) {
+      showMessage(err.message, 'error');
+    }
   }
 
   function publish(draft) {
@@ -171,6 +228,7 @@ export default function Online({ drafts, claimLink, clearLink, onRoleChange }) {
         title: draft.title,
         place: draft.place,
         note: draft.note,
+        coords: draft.coords || null,
         photo: await encodePhoto(draft.photoUri),
       });
       showMessage('Laporan tercatat: ' + result.report.title, 'success');
@@ -210,14 +268,66 @@ export default function Online({ drafts, claimLink, clearLink, onRoleChange }) {
     });
   }
 
-  const filteredClaims =
+  function handleOnlineSearch(rawInput) {
+    const query = (rawInput ?? searchQuery).trim();
+    setSearchQuery(query);
+    if (!query) {
+      setFeedback({ text: '', tone: 'info' });
+      return;
+    }
+
+    if (session?.role === 'owner') {
+      const exactReport = reports.find((item) => isExactCodeMatch(item, query));
+      if (exactReport) {
+        showMessage(
+          `Barang "${exactReport.title}" (${rawShortCode(exactReport.id)}) ditemukan di daftar barang terbuka.`,
+          'success',
+        );
+        return;
+      }
+    }
+
+    if (session?.role !== 'finder') {
+      const exactClaim = claims.find((item) => isExactCodeMatch(item, query));
+      if (exactClaim) {
+        run(async () => {
+          await openClaim(exactClaim.id);
+          showMessage(
+            `Detail klaim "${exactClaim.title}" dibuka.`,
+            'success',
+          );
+        });
+        return;
+      }
+    }
+
+    const total =
+      reports.filter((item) => matchesItemQuery(item, query)).length +
+      claims.filter((item) => matchesItemQuery(item, query)).length;
+
+    if (!total) {
+      showMessage(
+        `Tidak ada laporan atau klaim yang cocok dengan "${query}".`,
+        'error',
+      );
+      return;
+    }
+    showMessage(`Ditemukan ${total} data yang cocok dengan "${query}".`, 'success');
+  }
+
+  const visibleReports = reports.filter((item) =>
+    matchesItemQuery(item, searchQuery),
+  );
+
+  const filteredClaims = (
     session?.role === 'officer' && filter !== 'all'
       ? claims.filter((item) =>
           filter === 'done'
             ? item.status === 'collected' || item.status === 'rejected'
             : item.status === filter,
         )
-      : claims;
+      : claims
+  ).filter((item) => matchesItemQuery(item, searchQuery));
 
   return (
     <KeyboardAvoidingView
@@ -225,13 +335,14 @@ export default function Online({ drafts, claimLink, clearLink, onRoleChange }) {
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
       <ScrollView
+        ref={scrollRef}
         contentContainerStyle={[sharedStyles.scrollBody, { paddingBottom: 40 }]}
         keyboardShouldPersistTaps="handled"
       >
         <FeedbackBanner
           message={feedback.text}
           tone={feedback.tone}
-          onDismiss={() => showMessage('')}
+          onDismiss={() => setFeedback({ text: '', tone: 'info' })}
         />
 
         {!session ? (
@@ -255,7 +366,7 @@ export default function Online({ drafts, claimLink, clearLink, onRoleChange }) {
             </View>
 
             <Text style={[typography.body, { color: colors.inkMuted }]}>
-              Masukkan kode peran Penemu, Pemilik, atau Petugas yang dibagikan dosen. Draf lokal di perangkat tetap bisa dipakai tanpa masuk.
+              Masukkan kode akses peran Penemu, Pemilik, atau Petugas (minimal 12 karakter dari server/.env). Kolom ini bukan pencarian kode barang 6 karakter.
             </Text>
 
             {!!claimLink && (
@@ -267,11 +378,20 @@ export default function Online({ drafts, claimLink, clearLink, onRoleChange }) {
 
             <Field
               label="Kode peran"
-              placeholder="Masukkan kode minimal 12 karakter"
+              placeholder="Masukkan atau tempel kode peran (min 12 karakter)"
               value={code}
               onChangeText={setCode}
+              onPaste={(pasted) => {
+                if (!pasted) {
+                  showMessage('Papan klip masih kosong.', 'info');
+                  return;
+                }
+                setCode(pasted);
+              }}
               autoCapitalize="none"
               autoCorrect={false}
+              returnKeyType="go"
+              onSubmitEditing={() => login()}
               secureTextEntry
               secureToggle
             />
@@ -281,7 +401,7 @@ export default function Online({ drafts, claimLink, clearLink, onRoleChange }) {
               icon="login"
               loading={busy}
               disabled={!code.trim()}
-              onPress={login}
+              onPress={() => login()}
             />
           </Card>
         ) : (
@@ -300,13 +420,22 @@ export default function Online({ drafts, claimLink, clearLink, onRoleChange }) {
 
               <View style={sharedStyles.row}>
                 <Button
+                  title={myCoords ? 'Perbarui GPS saya' : 'Aktifkan GPS saya'}
+                  variant="accent"
+                  icon="my-location"
+                  compact
+                  loading={gpsLoading}
+                  disabled={busy}
+                  onPress={activateMyGps}
+                  style={{ flex: 1 }}
+                />
+                <Button
                   title="Muat ulang"
                   variant="tonal"
                   icon="refresh"
                   compact
                   disabled={busy}
                   onPress={() => run(() => refresh())}
-                  style={{ flex: 1 }}
                 />
                 <Button
                   title="Keluar"
@@ -315,10 +444,27 @@ export default function Online({ drafts, claimLink, clearLink, onRoleChange }) {
                   compact
                   disabled={busy}
                   onPress={logout}
-                  style={{ flex: 1 }}
                 />
               </View>
+
+              {!!myCoords && (
+                <Text style={[typography.caption, { color: colors.accentText, fontWeight: '700' }]}>
+                  Posisi GPS aktif: {formatCoords(myCoords)}
+                </Text>
+              )}
             </Card>
+
+            <CodeSearchBar
+              label="Cari barang / klaim dengan kode unik"
+              placeholder="Tempel kode barang (misal C6BF6D) atau nama"
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              onSubmit={handleOnlineSearch}
+              onClear={() => setFeedback({ text: '', tone: 'info' })}
+              onEmptyClipboard={() =>
+                showMessage('Papan klip masih kosong. Salin kode barang dulu.', 'info')
+              }
+            />
 
             {session.role === 'finder' && (
               <>
@@ -338,10 +484,20 @@ export default function Online({ drafts, claimLink, clearLink, onRoleChange }) {
                       title={draft.title}
                       place={draft.place}
                       note={draft.note}
+                      codeId={draft.id}
+                      onCodeCopied={(copiedCode) =>
+                        showMessage(
+                          `Kode unik ${copiedCode} disalin ke papan klip.`,
+                          'success',
+                        )
+                      }
+                      coords={draft.coords}
+                      myCoords={myCoords}
+                      onOpenMaps={() => openLocationMaps(draft.coords)}
                       metaText={
                         draft.photoUri
-                          ? `${shortCode(draft.id)} · Siap dikirim ke server`
-                          : `${shortCode(draft.id)} · Tambah foto di tab Draf sebelum mengirim`
+                          ? 'Siap dikirim ke server bersama foto'
+                          : 'Tambah foto di tab Draf sebelum mengirim'
                       }
                       footer={
                         <Button
@@ -358,20 +514,22 @@ export default function Online({ drafts, claimLink, clearLink, onRoleChange }) {
 
                 <SectionHeader
                   title="Laporan yang sudah tercatat"
-                  count={reports.length}
+                  count={visibleReports.length}
                 />
 
-                {!reports.length ? (
+                {!visibleReports.length ? (
                   <Card>
                     <Text style={[typography.body, { color: colors.inkMuted }]}>
-                      Belum ada laporan yang tercatat di server.
+                      {reports.length
+                        ? 'Tidak ada laporan yang cocok dengan pencarian ini.'
+                        : 'Belum ada laporan yang tercatat di server.'}
                     </Text>
                   </Card>
                 ) : (
-                  reports.map((report) => (
+                  visibleReports.map((report) => (
                     <Card key={report.id} style={styles.compactRowCard}>
                       <View style={styles.rowBetween}>
-                        <View style={{ flex: 1, gap: 2 }}>
+                        <View style={{ flex: 1, gap: 4 }}>
                           <Text style={[typography.bodyStrong, { color: colors.ink }]}>
                             {report.title}
                           </Text>
@@ -388,6 +546,22 @@ export default function Online({ drafts, claimLink, clearLink, onRoleChange }) {
                         </View>
                         <StatusBadge statusKey={report.status} />
                       </View>
+                      <CopyCodeChip
+                        id={report.id}
+                        onCopied={(copiedCode) =>
+                          showMessage(
+                            `Kode unik ${copiedCode} disalin ke papan klip.`,
+                            'success',
+                          )
+                        }
+                      />
+                      {!!report.coords && (
+                        <GpsInfoRow
+                          coords={report.coords}
+                          myCoords={myCoords}
+                          onOpenMaps={() => openLocationMaps(report.coords)}
+                        />
+                      )}
                     </Card>
                   ))
                 )}
@@ -432,23 +606,41 @@ export default function Online({ drafts, claimLink, clearLink, onRoleChange }) {
 
                 <SectionHeader
                   title="Barang yang bisa diklaim"
-                  count={reports.length}
+                  count={visibleReports.length}
                 />
 
-                {!reports.length ? (
+                {!visibleReports.length ? (
                   <EmptyState
                     icon="search-off"
-                    title="Belum ada barang terbuka"
-                    description="Barang yang dilaporkan penemu dan belum dipesan akan tampil di sini. Tekan Muat ulang untuk memeriksa lagi."
+                    title={
+                      reports.length
+                        ? 'Tidak ada barang cocok'
+                        : 'Belum ada barang terbuka'
+                    }
+                    description={
+                      reports.length
+                        ? `Tidak ada barang terbuka yang cocok dengan "${searchQuery.trim()}".`
+                        : 'Barang yang dilaporkan penemu dan belum dipesan akan tampil di sini. Tekan Muat ulang untuk memeriksa lagi.'
+                    }
                   />
                 ) : (
-                  reports.map((report) => (
+                  visibleReports.map((report) => (
                     <LocationPhotoCard
                       key={report.id}
                       photoUri={report.photo}
                       title={report.title}
                       place={report.place}
                       note={report.note}
+                      codeId={report.id}
+                      onCodeCopied={(copiedCode) =>
+                        showMessage(
+                          `Kode unik ${copiedCode} disalin ke papan klip.`,
+                          'success',
+                        )
+                      }
+                      coords={report.coords}
+                      myCoords={myCoords}
+                      onOpenMaps={() => openLocationMaps(report.coords)}
                       statusKey={report.status}
                       footer={
                         <Button
@@ -496,7 +688,7 @@ export default function Online({ drafts, claimLink, clearLink, onRoleChange }) {
                   <Card>
                     <Text style={[typography.body, { color: colors.inkMuted }]}>
                       {claims.length
-                        ? 'Tidak ada klaim pada filter status ini.'
+                        ? 'Tidak ada klaim yang cocok dengan filter atau pencarian ini.'
                         : 'Belum ada klaim yang diajukan.'}
                     </Text>
                   </Card>
@@ -521,6 +713,15 @@ export default function Online({ drafts, claimLink, clearLink, onRoleChange }) {
                         </View>
                         <StatusBadge statusKey={item.status} />
                       </View>
+                      <CopyCodeChip
+                        id={item.reportId || item.id}
+                        onCopied={(copiedCode) =>
+                          showMessage(
+                            `Kode unik ${copiedCode} disalin ke papan klip.`,
+                            'success',
+                          )
+                        }
+                      />
                       <Button
                         title="Lihat detail klaim"
                         variant="tonal"
@@ -543,7 +744,7 @@ export default function Online({ drafts, claimLink, clearLink, onRoleChange }) {
                       {selected.title}
                     </Text>
                     <Text style={[typography.caption, { color: colors.inkMuted }]}>
-                      Kode klaim {shortCode(selected.id)}
+                      Kode barang {shortCode(selected.reportId || selected.id)} · Klaim {shortCode(selected.id)}
                     </Text>
                   </View>
                   <StatusBadge statusKey={selected.status} />
@@ -562,6 +763,14 @@ export default function Online({ drafts, claimLink, clearLink, onRoleChange }) {
                       Lokasi temuan: {selected.place}
                     </Text>
                   </View>
+
+                  {!!selected.coords && (
+                    <GpsInfoRow
+                      coords={selected.coords}
+                      myCoords={myCoords}
+                      onOpenMaps={() => openLocationMaps(selected.coords)}
+                    />
+                  )}
 
                   {session.role === 'officer' && (
                     <>

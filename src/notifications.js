@@ -13,17 +13,37 @@ N.setNotificationHandler({
   }),
 });
 
-export async function ensurePermission() {
-  if (Platform.OS === 'android') {
-    await N.setNotificationChannelAsync(channels.draft, {
-      name: 'Pengingat draf',
-      importance: N.AndroidImportance.HIGH,
+async function setupChannelSafe(id, config) {
+  try {
+    await N.setNotificationChannelAsync(id, {
+      ...config,
+      enableVibrate: true,
+      vibrationPattern: [0, 250, 250, 250],
+      showBadge: false,
     });
-    await N.setNotificationChannelAsync(channels.claim, {
-      name: 'Perubahan klaim',
-      importance: N.AndroidImportance.DEFAULT,
-    });
+    return true;
+  } catch {
+    return false;
   }
+}
+
+async function setupAndroidChannels() {
+  if (Platform.OS !== 'android') return true;
+  const draftOk = await setupChannelSafe(channels.draft, {
+    name: 'Pengingat draf',
+    description: 'Pengingat lokal untuk melengkapi atau mengirim draf temuan.',
+    importance: N.AndroidImportance.HIGH,
+  });
+  await setupChannelSafe(channels.claim, {
+    name: 'Perubahan klaim',
+    description: 'Pemberitahuan saat petugas menyetujui klaim barang.',
+    importance: N.AndroidImportance.DEFAULT,
+  });
+  return draftOk;
+}
+
+export async function ensurePermission() {
+  let draftChannelReady = await setupAndroidChannels();
 
   let permission = await N.getPermissionsAsync();
   if (!permission.granted && permission.canAskAgain) {
@@ -34,33 +54,62 @@ export async function ensurePermission() {
       'Izin notifikasi belum diberikan. Periksa pengaturan HP.',
     );
   }
+
+  if (Platform.OS === 'android' && !draftChannelReady) {
+    draftChannelReady = await setupAndroidChannels();
+  }
+
+  return draftChannelReady;
 }
 
 function reminderId(draftId) {
   return 'draft:' + draftId;
 }
 
-export function cancelReminder(draftId) {
-  return N.cancelScheduledNotificationAsync(reminderId(draftId));
+export async function cancelReminder(draftId) {
+  try {
+    await N.cancelScheduledNotificationAsync(reminderId(draftId));
+  } catch {
+    // Abaikan jika belum ada jadwal sebelumnya untuk ID ini.
+  }
 }
 
 export async function remind(draft, seconds) {
-  await ensurePermission();
+  const draftChannelReady = await ensurePermission();
   await cancelReminder(draft.id);
+
   const label = draft.title ? ` (${draft.title})` : '';
-  await N.scheduleNotificationAsync({
-    identifier: reminderId(draft.id),
-    content: {
-      title: 'Lengkapi laporan temuan',
-      body: `Ketuk untuk membuka draf yang disimpan${label}.`,
-      data: { kind: 'draft', id: draft.id },
-    },
-    trigger: {
-      type: N.SchedulableTriggerInputTypes.TIME_INTERVAL,
-      seconds,
-      channelId: channels.draft,
-    },
-  });
+  const content = {
+    title: 'Lengkapi laporan temuan',
+    body: `Ketuk untuk membuka draf yang disimpan${label}.`,
+    data: { kind: 'draft', id: draft.id },
+  };
+
+  const baseTrigger = {
+    type: N.SchedulableTriggerInputTypes.TIME_INTERVAL,
+    seconds,
+  };
+
+  try {
+    await N.scheduleNotificationAsync({
+      identifier: reminderId(draft.id),
+      content,
+      trigger:
+        Platform.OS === 'android' && draftChannelReady
+          ? { ...baseTrigger, channelId: channels.draft }
+          : baseTrigger,
+    });
+  } catch (err) {
+    if (Platform.OS === 'android' && draftChannelReady) {
+      await N.scheduleNotificationAsync({
+        identifier: reminderId(draft.id),
+        content,
+        trigger: baseTrigger,
+      });
+      return;
+    }
+    throw err;
+  }
 }
 
 export async function registerPush() {
